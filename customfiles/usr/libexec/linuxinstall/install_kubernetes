@@ -224,6 +224,7 @@ if [ "$1" == "-s" ]; then
 	rule_del filter FORWARD -s $POD_NET -d $master_ip/32 -j ACCEPT
 	rule_del filter FORWARD -s $POD_NET -d $ADMIN_NET -j DROP
 	rule_del nat POSTROUTING -s $POD_NET -d $master_ip/32 -p tcp --dport 80 -j RETURN
+	rule_del raw PREROUTING ! -i lo ! -d 10.0.0.0/8 -p tcp -m multiport --dports 10250,10256 -j DROP
 	rule_del nat POSTROUTING -s $POD_NET ! -d $POD_NET -j MASQUERADE
 	rule_del nat POSTROUTING -s $ADMIN_NET ! -d $ADMIN_NET -j MASQUERADE
 	exit 0
@@ -265,6 +266,11 @@ rule_set -A nat POSTROUTING -s $ADMIN_NET ! -d $ADMIN_NET -j MASQUERADE
 # address, so their 10.0 source check keeps user pods out while the test silos
 # (the Nextcloud dev pods) are admitted by address. Inserted first = before MASQUERADE.
 rule_set -I nat POSTROUTING -s $POD_NET -d $master_ip/32 -p tcp --dport 80 -j RETURN
+
+# --- Kubernetes' own node ports only on the internal network: the kubelet API (10250)
+# and kube-proxy's health check (10256) listen on all addresses, incl. a public one
+# (kube, connect). Raw table = before conntrack and before the pod port rules.
+rule_set -I raw PREROUTING ! -i lo ! -d 10.0.0.0/8 -p tcp -m multiport --dports 10250,10256 -j DROP
 
 # --- stray routes that obstruct things (left by the installer / dhcp) ----------
 ip route show 1.1.1.1 | grep -q . && run ip route del 1.1.1.1 via 10.0.0.1
