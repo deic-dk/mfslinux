@@ -30,18 +30,7 @@ echo 'swapoff -a' >> $INSTALL_DIR/etc/rc.local
 # (raw PREROUTING, set by the pod scripts) exist on the master only. On any other node
 # a public address must not reach the NodePorts - 'connect' exposed all pod SSH ports
 # to the internet this way until 2026-11-22.
-# On the master, the pod scripts give each SSH service externalIPs=<public address> on
-# service port 6022, so <public address>:6022 reaches the first such pod past all the
-# allowed-address rules (which filter the NodePort numbers). Users connect via the
-# NodePorts; nothing needs 6022 from outside (open to the internet until 2026-11-23).
 if [ "$NODETYPE" == "master" ]; then
-	cat <<'EOF' >> $INSTALL_DIR/etc/rc.local
-for a in $(ip -o -4 addr show scope global | awk '{sub("/.*", "", $4); print $4}' | \
-		grep -v -E '^(10|127)\.|^172\.(1[6-9]|2[0-9]|3[01])\.|^192\.168\.'); do
-	iptables -t raw -C PREROUTING -d $a/32 -p tcp --dport 6022 -j DROP 2>/dev/null || \
-	iptables -t raw -I PREROUTING 1 -d $a/32 -p tcp --dport 6022 -j DROP
-done
-EOF
 	# The master's own requests to its public address (e.g. run_pod asking a ScienceData
 	# server reached through one of the pod ports) come back in on lo and would meet
 	# the pods' allowed-address rules: let them through, first. Pods arrive over the
@@ -49,6 +38,13 @@ EOF
 	# from 2026-11-23 to 2026-11-26.)
 	cat <<'EOF' >> $INSTALL_DIR/etc/rc.local
 iptables -t raw -C PREROUTING -i lo -j ACCEPT 2>/dev/null || iptables -t raw -I PREROUTING 1 -i lo -j ACCEPT
+EOF
+	# The master's public address only for the research network + partners (2026-11-29):
+	# new TCP connections from elsewhere are dropped (22 and 80 not gated). The former
+	# 6022 rule is gone: only the old, erroneous pod SSH manifests used that port.
+	# List: /usr/local/etc/kube/allowed_nets.txt (sciencedata_kubernetes kube_public_gate).
+	cat <<'EOF' >> $INSTALL_DIR/etc/rc.local
+/usr/local/bin/kube_public_gate
 EOF
 fi
 if [ "$NODETYPE" != "master" ]; then
@@ -458,6 +454,15 @@ if [ "$NODETYPE" == "master" ]; then
 	# too rarely to fill the nodes' disks with them).
 	ln -s /root/sciencedata_kubernetes/commands/prepull_images $INSTALL_DIR/usr/local/bin/prepull_images
 	mkdir -p $INSTALL_DIR/usr/local/etc/kube
+	# Networks allowed to reach the public address (kube_public_gate, from rc.local):
+	# the full list (research network + partners) from the install server if it is
+	# there, else the research network only.
+	ln -s /root/sciencedata_kubernetes/commands/kube_public_gate $INSTALL_DIR/usr/local/bin/kube_public_gate
+	if ! ls $INSTALL_DIR/usr/local/etc/kube/allowed_nets.txt >&/dev/null; then
+		atftp $ADMIN_IP -g -r /kubernetes/allowed_nets.txt -l $INSTALL_DIR/usr/local/etc/kube/allowed_nets.txt 2>/dev/null
+		[ -s $INSTALL_DIR/usr/local/etc/kube/allowed_nets.txt ] || \
+			cp /root/sciencedata_kubernetes/commands/allowed_nets.txt.example $INSTALL_DIR/usr/local/etc/kube/allowed_nets.txt
+	fi
 	ls $INSTALL_DIR/usr/local/etc/kube/prepull_images.txt >&/dev/null || \
 		printf '%s\n' '# Images kept cached on every node (prepull_images, nightly from /etc/cron.d/prepull_images)' \
 			'sciencedata/jupyter_sciencedata_custom' > $INSTALL_DIR/usr/local/etc/kube/prepull_images.txt
